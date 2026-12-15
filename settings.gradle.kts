@@ -16,7 +16,7 @@ pluginManagement {
 }
 
 plugins {
-    id("app.morphe.patches") version "1.3.4"
+    id("software.morphe.patches") version "2.3.1"
 }
 
 dependencyResolutionManagement {

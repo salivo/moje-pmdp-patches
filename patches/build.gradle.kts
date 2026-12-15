@@ -19,11 +19,15 @@ patches {
 dependencies {
     compileOnly(libs.gson)
     compileOnly(libs.morphe.patcher)
-    compileOnly(libs.smali)
+    compileOnly(libs.smali.assembler)
+    compileOnly(libs.smali.dexlib2)
+    compileOnly(libs.antlr.runtime)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.morphe.patcher)
-    testImplementation(libs.smali)
+    testImplementation(libs.smali.assembler)
+    testImplementation(libs.smali.dexlib2)
+    testImplementation(libs.antlr.runtime)
 }
 
 tasks.named("jar") {

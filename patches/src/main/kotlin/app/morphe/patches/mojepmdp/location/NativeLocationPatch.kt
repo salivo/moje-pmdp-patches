@@ -2,9 +2,22 @@ package app.morphe.patches.mojepmdp.location
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.removeInstructions
+import app.morphe.patcher.patch.AppTarget
+import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.bytecodePatch
-import com.android.tools.smali.smali.SmaliMod
+import app.morphe.patcher.util.smali.toInstructions
 import com.android.tools.smali.dexlib2.Opcodes
+import com.android.tools.smali.dexlib2.writer.builder.DexBuilder
+import com.android.tools.smali.dexlib2.writer.io.MemoryDataStore
+import com.android.tools.smali.smali.LexerErrorInterface
+import com.android.tools.smali.smali.smaliFlexLexer
+import com.android.tools.smali.smali.smaliParser
+import com.android.tools.smali.smali.smaliTreeWalker
+import org.antlr.runtime.CommonTokenStream
+import org.antlr.runtime.TokenSource
+import org.antlr.runtime.tree.CommonTreeNodeStream
+import java.io.ByteArrayInputStream
+import java.io.StringReader
 
 // Raw smali source for the one new class this patch needs. See
 // smali_patches/NativeLocation.smali.new for the confirmed-working, on-device-tested
@@ -188,6 +201,35 @@ private val NATIVE_LOCATION_SMALI = """
 .end method
 """.trimIndent()
 
+// Assembles NATIVE_LOCATION_SMALI into a one-class .dex in memory, to merge into the
+// patched app as an extension (see extendWith() below). This patcher version has no
+// public API to add a whole new ClassDef directly -- only to merge a precompiled
+// extension dex before the patch's execute block runs -- so this uses the same
+// lexer/parser/tree-walker pipeline morphe-patcher's own InlineSmaliCompiler uses
+// internally for compiling smali text.
+private fun assembleNativeLocationDex(): ByteArray {
+    val dexBuilder = DexBuilder(Opcodes.getDefault())
+
+    val lexer: LexerErrorInterface = smaliFlexLexer(StringReader(NATIVE_LOCATION_SMALI), 15)
+    val tokens = CommonTokenStream(lexer as TokenSource)
+    val parser = smaliParser(tokens)
+    val result = parser.smali_file()
+    check(parser.numberOfSyntaxErrors == 0 && lexer.numberOfSyntaxErrors == 0) {
+        "Could not parse NativeLocation.smali"
+    }
+
+    val treeStream = CommonTreeNodeStream(result.tree)
+    treeStream.tokenStream = tokens
+    val dexGen = smaliTreeWalker(treeStream)
+    dexGen.setDexBuilder(dexBuilder)
+    dexGen.smali_file()
+    check(dexGen.numberOfSyntaxErrors == 0) { "Could not compile NativeLocation.smali" }
+
+    val dataStore = MemoryDataStore()
+    dexBuilder.writeTo(dataStore)
+    return dataStore.buffer
+}
+
 val nativeLocationPatch = bytecodePatch(
     name = "Use Android location instead of Google Play Services",
     description = "Replaces the app's vendored RxLocation library (which wraps Google " +
@@ -200,37 +242,25 @@ val nativeLocationPatch = bytecodePatch(
     default = true
 ) {
     compatibleWith(
-        "cz.programm.dpmp.mojepmdp" to setOf("1.0.175")
+        Compatibility(
+            packageName = "cz.programm.dpmp.mojepmdp",
+            name = "Moje PMDP",
+            targets = listOf(AppTarget(version = "1.0.175"))
+        )
     )
 
+    // Merges the new NativeLocation class in before execute{} below runs.
+    extendWith {
+        ByteArrayInputStream(assembleNativeLocationDex())
+    }
+
     execute {
-        // ── Add the new class ──────────────────────────────────────────────────────
-        //
-        // NOT independently build-verified against the real Morphe Patcher library
-        // (no GitHub Packages PAT with read:packages was available while writing
-        // this) -- in particular, the exact API for assembling raw smali into a
-        // ClassDef and adding it to the dex is written here using the `smali`
-        // library's own assembler (already a compileOnly dependency of this module)
-        // as the most plausible mechanism, but that call could not be compiled or
-        // run locally to confirm it against this exact Morphe Patcher version.
-        //
-        // The CONFIRMED-WORKING version of this exact change is the raw smali patch:
-        // apply smali_patches/native-location-provider.patch to
-        // com/patloew/rxlocation/b.smali and drop in
-        // smali_patches/NativeLocation.smali.new as
-        // com/patloew/rxlocation/NativeLocation.smali, then rebuild with apktool.
-        // That round-tripped cleanly through apktool's smali assembler and
-        // disassembler (3.0.3) -- see the repo README for the full verification
-        // notes. If this Kotlin patch fails to compile or apply in Morphe Manager,
-        // fall back to that.
-        val nativeLocationClass = SmaliMod.assembleSmaliFile(
-            "NativeLocation.smali",
-            NATIVE_LOCATION_SMALI,
-            Opcodes.getDefault(),
-            false,
-            false,
-        )
-        classes.add(nativeLocationClass)
+        // The CONFIRMED-WORKING version of this exact change is also available as a raw
+        // smali patch: apply smali_patches/native-location-provider.patch to
+        // com/patloew/rxlocation/b.smali and drop in smali_patches/NativeLocation.smali.new
+        // as com/patloew/rxlocation/NativeLocation.smali, then rebuild with apktool. That
+        // round-tripped cleanly through apktool's smali assembler and disassembler
+        // (3.0.3) -- see the repo README for the full verification notes.
 
         // ── Rewrite FusedLocation.a(LocationRequest) to use it ───────────────────────
         //
@@ -261,7 +291,7 @@ val nativeLocationPatch = bytecodePatch(
                         invoke-virtual {v3}, Lh8/d;->r()Lh8/j;
                         move-result-object v3
                         return-object v3
-                    """.trimIndent()
+                    """.trimIndent().toInstructions(method)
                 )
             }
         }
